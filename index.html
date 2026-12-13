@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>推薦系統實驗室 — 矩陣分解與冷啟動</title>
+<style>
+:root{--bg:#0f1420;--card:#1a2233;--ink:#e8edf7;--mut:#9fb0c9;--acc:#ffb454;--acc2:#4cc9f0;--good:#7ee08a;--bad:#ff7b7b;--line:#2c3a55}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Noto Sans TC","PingFang TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 4px;max-width:1100px;margin:auto}h1{margin:0;font-size:1.6rem}h2{font-size:1.15rem;margin:.2em 0 .5em}h3{font-size:1rem;margin:.6em 0 .3em}
+.sub{color:var(--mut)}main{max-width:1100px;margin:auto;padding:12px 16px 30px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.grid{display:grid;gap:14px}@media(min-width:820px){.grid2{grid-template-columns:1fr 1fr}}
+label{font-size:.9rem;color:var(--mut);display:block;margin-top:8px}
+input[type=range]{width:100%}select,input[type=number]{background:#0d1322;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+button{background:var(--acc);color:#231600;border:0;border-radius:9px;padding:9px 16px;font-weight:700;cursor:pointer;margin:6px 6px 0 0}
+button.ghost{background:#26324c;color:var(--ink)}button:disabled{opacity:.45;cursor:default}
+canvas{width:100%;height:auto;background:#0d1322;border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;font-size:.78rem}th,td{border:1px solid var(--line);padding:3px 5px;text-align:center;white-space:nowrap}
+.scroll{overflow-x:auto}.stat{display:inline-block;background:#0d1322;border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:4px 6px 4px 0}
+.stat b{color:var(--acc);font-size:1.1rem}.small{font-size:.85rem;color:var(--mut)}
+ol,ul{margin:.3em 0;padding-left:1.4em}.star{background:none;color:#556;font-size:1.25rem;padding:0 1px;margin:0;font-weight:400}
+.star.on{color:var(--acc)}.rateRow{display:flex;justify-content:space-between;align-items:center;border-bottom:1px dashed var(--line);padding:5px 0;gap:8px}
+.tag{font-size:.72rem;background:#26324c;border-radius:20px;padding:1px 8px;color:var(--acc2)}
+footer{max-width:1100px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:.85rem}
+code{background:#0d1322;padding:1px 5px;border-radius:5px}
+</style>
+</head>
+<body>
+<header>
+<h1>🎬 推薦系統實驗室</h1>
+<p class="sub">矩陣分解（Matrix Factorization）＋冷啟動（Cold Start）：親手訓練一個真的推薦模型，看它如何從稀疏評分中學出「隱藏品味」。</p>
+<p class="small">⚠️ 資料集為<strong>模擬玩具資料</strong>：12 位虛構使用者 × 16 部虛構電影，評分由程式以隱藏的類型偏好＋雜訊產生（種子固定，可重現），並非真實使用者行為。</p>
+</header>
+<main>
+<section class="card">
+<h2>1️⃣ 模型設定與訓練</h2>
+<p class="small">預測公式：<code>r̂ = μ + b<sub>使用者</sub> + b<sub>電影</sub> + p<sub>使用者</sub>·q<sub>電影</sub></code>，以隨機梯度下降（SGD）最小化平方誤差＋L2 正則化。隱藏因子維度 K 越大，模型能表達的品味越細，但也越容易過擬合這份小資料。</p>
+<div class="grid grid2">
+<div>
+<label>隱藏因子維度 K：<span id="kVal">4</span></label><input type="range" id="k" min="1" max="10" step="1" value="4">
+<label>學習率：<span id="lrVal">0.02</span></label><input type="range" id="lr" min="0.002" max="0.08" step="0.002" value="0.02">
+<label>正則化 λ：<span id="regVal">0.02</span></label><input type="range" id="reg" min="0" max="0.2" step="0.005" value="0.02">
+<label>訓練輪數 epochs：<span id="epVal">120</span></label><input type="range" id="epochs" min="10" max="400" step="10" value="120">
+<div><button id="trainBtn">▶ 開始訓練（逐輪動畫）</button><button id="trainFast" class="ghost">⚡ 一次訓練完成</button><button id="regen" class="ghost">🎲 換一份資料</button></div>
+<p class="small" id="trainStatus">尚未訓練。先看看下面的熱力圖：灰格＝沒評過分（稀疏！），這正是推薦系統要「猜」的部分。</p>
+</div>
+<div>
+<h3>訓練誤差曲線（RMSE）</h3>
+<canvas id="rmseCanvas" width="520" height="300"></canvas>
+<div id="stats"></div>
+</div>
+</div>
+</section>
+
+<section class="card">
+<h2>2️⃣ 評分矩陣：實際 vs 預測</h2>
+<label>顯示模式
+<select id="heatMode"><option value="actual">實際評分（灰＝未評分）</option><option value="pred">模型預測評分</option><option value="err">預測誤差（僅已評分格）</option></select></label>
+<div class="scroll" id="heatmap" style="margin-top:10px"></div>
+<p class="small">顏色越暖＝評分越高（1–5 分）。切換到「預測」後，原本的灰格被填滿——那些就是推薦的依據。</p>
+</section>
+
+<div class="grid grid2">
+<section class="card">
+<h2>3️⃣ Top-N 推薦</h2>
+<label>選擇使用者 <select id="userSel"></select></label>
+<ol id="topN"></ol>
+<h3>熱門度基準（Popularity Baseline）</h3>
+<p class="small">不用個人化、只推「大家平均評分最高」的電影，RMSE 會是多少？個人化模型必須贏過它才有意義。</p>
+<ol id="popList"></ol>
+</section>
+<section class="card">
+<h2>4️⃣ 電影的隱藏因子地圖</h2>
+<p class="small">把每部電影的隱藏因子前兩維畫成散佈圖。位置接近＝模型認為「喜歡這部的人也會喜歡那部」。訓練前是隨機散佈，訓練後應浮現類型群聚（動作／科幻、愛情／劇情、喜劇、恐怖）。</p>
+<canvas id="scatter" width="520" height="380"></canvas>
+</section>
+</div>
+
+<section class="card">
+<h2>5️⃣ 冷啟動：你就是新使用者 🆕</h2>
+<p class="small">新使用者沒有任何歷史紀錄，模型只能推熱門片（冷啟動問題）。請先給幾部電影打星（建議至少 3 部、且類型分散），再按「Fold-in」：固定電影因子、只用 SGD 學出<strong>你的</strong>品味向量，推薦立刻個人化。這正是業界處理新使用者的常見手法之一。</p>
+<div id="rateList"></div>
+<div><button id="foldBtn">🧩 Fold-in：學我的品味向量</button><button id="clearRate" class="ghost">清除我的評分</button></div>
+<div class="grid grid2">
+<div><h3>打星前的推薦（熱門榜）</h3><ol id="coldBefore"></ol></div>
+<div><h3>Fold-in 後的個人化推薦</h3><ol id="coldAfter"><li class="small">尚未 fold-in</li></ol><p class="small" id="coldInfo"></p></div>
+</div>
+</section>
+
+<section class="card">
+<h2>🧠 原理小抄</h2>
+<ul class="small">
+<li><strong>隱藏因子</strong>：沒人告訴模型「類型」，它自己從共現評分中學出類似類型的維度。</li>
+<li><strong>偏差項 b</strong>：有些人打分嚴格、有些電影普遍受歡迎，先扣掉這些再看品味。</li>
+<li><strong>正則化 λ</strong>：懲罰過大的因子，避免背下雜訊（過擬合）；λ 太大又會學不動。</li>
+<li><strong>冷啟動</strong>：新使用者／新電影沒有資料時，個人化無從談起，只能靠熱門榜、內容特徵或請使用者先評幾部（本頁的做法）。</li>
+<li>玩具規模簡化：真實系統有數百萬使用者、隱式回饋（點擊／觀看）、ALS 或深度模型、線上更新與 A/B 測試；本頁只保留核心數學。</li>
+</ul>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本頁為教育／示範用途的玩具實作，資料集為程式模擬產生，模型經過大幅簡化，結果不代表任何真實平台的推薦品質，亦不構成任何建議。</p>
+</footer>
+<script>
+"use strict";
+/* ---------- seeded RNG ---------- */
+function mulberry32(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function gauss(rng){let u=0,v=0;while(!u)u=rng();while(!v)v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+
+const MOVIES=[
+ {title:"星際遠征",genre:"科幻"},{title:"鋼鐵防線",genre:"動作"},{title:"銀河邊境",genre:"科幻"},
+ {title:"拳擊人生",genre:"動作"},{title:"櫻花信箋",genre:"愛情"},{title:"老街的夏天",genre:"劇情"},
+ {title:"雨夜告白",genre:"愛情"},{title:"阿嬤的灶腳",genre:"劇情"},{title:"烏龍特工隊",genre:"喜劇"},
+ {title:"爆笑相親記",genre:"喜劇"},{title:"辦公室大作戰",genre:"喜劇"},{title:"午夜凶鈴聲",genre:"恐怖"},
+ {title:"廢棄醫院",genre:"恐怖"},{title:"山村怪談",genre:"恐怖"},{title:"深海訊號",genre:"科幻"},
+ {title:"霓虹追緝令",genre:"動作"}];
+const USERS=["小明","小華","阿哲","美玲","志豪","雅婷","建宏","怡君","俊傑","淑芬","家豪","欣怡"];
+const GENRES=["科幻","動作","愛情","劇情","喜劇","恐怖"];
+
+/* Generate toy data with real latent structure: each user loves 1-2 genres. */
+function generateData(seed){
+  const rng=mulberry32(seed==null?20261214:seed);
+  const itemBias=MOVIES.map(()=>gauss(rng)*0.35);
+  const userGenrePref=USERS.map(()=>{
+    const pref=GENRES.map(()=>gauss(rng)*0.25);
+    const fav=Math.floor(rng()*GENRES.length);
+    pref[fav]+=1.5+rng()*0.7;
+    let fav2=Math.floor(rng()*GENRES.length); if(fav2===fav)fav2=(fav2+1)%GENRES.length;
+    pref[fav2]+=0.8+rng()*0.5;
+    // a disliked genre
+    let dis=Math.floor(rng()*GENRES.length); if(dis===fav)dis=(dis+2)%GENRES.length;
+    pref[dis]-=1.0+rng()*0.5;
+    return pref;
+  });
+  const userBias=USERS.map(()=>gauss(rng)*0.3);
+  const ratings=[]; // {u,i,r}
+  const matrix=USERS.map(()=>MOVIES.map(()=>null));
+  for(let u=0;u<USERS.length;u++)for(let i=0;i<MOVIES.length;i++){
+    if(rng()<0.45)continue; // ~55% observed
+    const g=GENRES.indexOf(MOVIES[i].genre);
+    const raw=3.1+userBias[u]+itemBias[i]+userGenrePref[u][g]*0.85+gauss(rng)*0.45;
+    const r=clamp(Math.round(raw),1,5);
+    ratings.push({u,i,r}); matrix[u][i]=r;
+  }
+  return {users:USERS.slice(),movies:MOVIES.map(m=>({...m})),ratings,matrix,
+          truePref:userGenrePref,seed:seed==null?20261214:seed};
+}
+
+/* ---------- Matrix factorization (SGD) ---------- */
+function initModel(data,K,seed){
+  const rng=mulberry32(seed==null?42:seed);
+  const mu=data.ratings.reduce((s,x)=>s+x.r,0)/data.ratings.length;
+  const P=data.users.map(()=>Array.from({length:K},()=>gauss(rng)*0.1));
+  const Q=data.movies.map(()=>Array.from({length:K},()=>gauss(rng)*0.1));
+  return {K,mu,P,Q,bu:data.users.map(()=>0),bi:data.movies.map(()=>0),trainedEpochs:0};
+}
+function predictRaw(model,u,i){
+  let s=model.mu+model.bu[u]+model.bi[i];
+  const p=model.P[u],q=model.Q[i];
+  for(let k=0;k<model.K;k++)s+=p[k]*q[k];
+  return s;
+}
+const predict=(model,u,i)=>clamp(predictRaw(model,u,i),1,5);
+function rmseOn(model,ratings){
+  if(!ratings.length)return NaN;
+  let se=0; for(const x of ratings){const e=x.r-predict(model,x.u,x.i);se+=e*e;}
+  return Math.sqrt(se/ratings.length);
+}
+/* one SGD epoch; returns RMSE after epoch */
+function trainEpoch(model,data,opts){
+  const lr=opts.lr,reg=opts.reg,rng=opts.rng;
+  const order=data.ratings.slice();
+  for(let i=order.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[order[i],order[j]]=[order[j],order[i]];}
+  for(const x of order){
+    const pred=predictRaw(model,x.u,x.i),err=x.r-pred;
+    model.bu[x.u]+=lr*(err-reg*model.bu[x.u]);
+    model.bi[x.i]+=lr*(err-reg*model.bi[x.i]);
+    const p=model.P[x.u],q=model.Q[x.i];
+    for(let k=0;k<model.K;k++){
+      const pk=p[k],qk=q[k];
+      p[k]+=lr*(err*qk-reg*pk);
+      q[k]+=lr*(err*pk-reg*qk);
+    }
+  }
+  model.trainedEpochs++;
+  return rmseOn(model,data.ratings);
+}
+function trainMF(data,opts){
+  opts=Object.assign({K:4,lr:0.02,reg:0.02,epochs:120,seed:42},opts||{});
+  const model=initModel(data,opts.K,opts.seed);
+  const rng=mulberry32(opts.seed+7);
+  const history=[rmseOn(model,data.ratings)];
+  for(let e=0;e<opts.epochs;e++)history.push(trainEpoch(model,data,{lr:opts.lr,reg:opts.reg,rng}));
+  return {model,history,finalRmse:history[history.length-1],initialRmse:history[0]};
+}
+/* Popularity / mean baselines */
+function popularityBaseline(data){
+  const mu=data.ratings.reduce((s,x)=>s+x.r,0)/data.ratings.length;
+  const sums=data.movies.map(()=>0),cnts=data.movies.map(()=>0);
+  for(const x of data.ratings){sums[x.i]+=x.r;cnts[x.i]++;}
+  const itemMean=data.movies.map((_,i)=>cnts[i]?sums[i]/cnts[i]:mu);
+  const rmseOf=f=>Math.sqrt(data.ratings.reduce((s,x)=>s+(x.r-f(x))**2,0)/data.ratings.length);
+  const ranking=data.movies.map((m,i)=>({i,title:m.title,genre:m.genre,mean:itemMean[i],count:cnts[i]}))
+    .sort((a,b)=>b.mean-a.mean||b.count-a.count);
+  return {mu,itemMean,ranking,globalMeanRmse:rmseOf(()=>mu),itemMeanRmse:rmseOf(x=>itemMean[x.i])};
+}
+function topN(model,data,u,n,excludeRated){
+  const rated=new Set(data.ratings.filter(x=>x.u===u).map(x=>x.i));
+  return data.movies.map((m,i)=>({i,title:m.title,genre:m.genre,pred:predict(model,u,i),rated:rated.has(i)}))
+    .filter(x=>!(excludeRated&&x.rated))
+    .sort((a,b)=>b.pred-a.pred).slice(0,n||5);
+}
+/* Cold-start fold-in: learn a brand-new user vector+bias, item factors frozen. */
+function foldIn(model,myRatings,opts){
+  opts=Object.assign({lr:0.03,reg:0.02,epochs:300,seed:99},opts||{});
+  const rng=mulberry32(opts.seed);
+  const p=Array.from({length:model.K},()=>gauss(rng)*0.05);
+  let bu=0;
+  const predOf=i=>{let s=model.mu+bu+model.bi[i];for(let k=0;k<model.K;k++)s+=p[k]*model.Q[i][k];return s;};
+  for(let e=0;e<opts.epochs;e++){
+    for(const x of myRatings){
+      const err=x.r-predOf(x.i);
+      bu+=opts.lr*(err-opts.reg*bu);
+      for(let k=0;k<model.K;k++)p[k]+=opts.lr*(err*model.Q[x.i][k]-opts.reg*p[k]);
+    }
+  }
+  const predictMine=i=>clamp(predOf(i),1,5);
+  const rmse=myRatings.length?Math.sqrt(myRatings.reduce((s,x)=>s+(x.r-predictMine(x.i))**2,0)/myRatings.length):NaN;
+  return {p,bu,predict:predictMine,rmse};
+}
+function recommendForVector(model,data,fold,n,exclude){
+  const ex=new Set(exclude||[]);
+  return data.movies.map((m,i)=>({i,title:m.title,genre:m.genre,pred:fold.predict(i)}))
+    .filter(x=>!ex.has(x.i)).sort((a,b)=>b.pred-a.pred).slice(0,n||5);
+}
+
+/* ---------- UI state ---------- */
+const $=id=>document.getElementById(id);
+let data=generateData(20261214);
+let model=initModel(data,4,42);
+let history=[rmseOn(model,data.ratings)];
+let timer=null, myRatings=new Map(), lastFold=null;
+
+function ctx2d(id){const c=$(id);if(!c||!c.getContext)return null;try{return c.getContext("2d");}catch(e){return null;}}
+function heatColor(v){ // 1..5 blue->red
+  const t=clamp((v-1)/4,0,1);
+  const r=Math.round(40+215*t),g=Math.round(90+60*Math.sin(t*Math.PI)),b=Math.round(220-190*t);
+  return `rgb(${r},${g},${b})`;
+}
+function renderHeatmap(){
+  const mode=$("heatMode").value;
+  let h="<table><tr><th>使用者＼電影</th>"+data.movies.map(m=>`<th title="${m.genre}">${m.title}<br><span class="tag">${m.genre}</span></th>`).join("")+"</tr>";
+  data.users.forEach((name,u)=>{
+    h+=`<tr><th>${name}</th>`;
+    data.movies.forEach((m,i)=>{
+      const actual=data.matrix[u][i],pred=predict(model,u,i);
+      if(mode==="actual"){
+        h+=actual==null?`<td style="background:#232c42;color:#667">·</td>`
+          :`<td style="background:${heatColor(actual)};color:#111;font-weight:700">${actual}</td>`;
+      }else if(mode==="pred"){
+        h+=`<td style="background:${heatColor(pred)};color:#111;${actual==null?"":"font-weight:700;outline:2px solid #fff3"}">${pred.toFixed(1)}</td>`;
+      }else{
+        if(actual==null)h+=`<td style="background:#232c42;color:#667">·</td>`;
+        else{const e=Math.abs(actual-pred);h+=`<td style="background:${e<0.5?"#2e7d4f":e<1?"#b5892e":"#a83a3a"};color:#fff">${e.toFixed(1)}</td>`;}
+      }
+    });
+    h+="</tr>";
+  });
+  $("heatmap").innerHTML=h+"</table>";
+}
+function renderStats(){
+  const base=popularityBaseline(data);
+  const cur=rmseOn(model,data.ratings);
+  $("stats").innerHTML=
+   `<span class="stat">已評分 <b>${data.ratings.length}</b> / ${data.users.length*data.movies.length}（稀疏度 ${(100*(1-data.ratings.length/(data.users.length*data.movies.length))).toFixed(0)}% 空缺）</span>`+
+   `<span class="stat">目前 RMSE <b>${cur.toFixed(3)}</b></span>`+
+   `<span class="stat">全域平均基準 <b>${base.globalMeanRmse.toFixed(3)}</b></span>`+
+   `<span class="stat">電影平均（熱門）基準 <b>${base.itemMeanRmse.toFixed(3)}</b></span>`+
+   `<span class="stat">已訓練 <b>${model.trainedEpochs}</b> 輪</span>`;
+  $("popList").innerHTML=base.ranking.slice(0,5).map(x=>`<li>${x.title} <span class="tag">${x.genre}</span> 平均 ${x.mean.toFixed(2)}（${x.count} 人評分）</li>`).join("");
+  $("coldBefore").innerHTML=base.ranking.slice(0,5).map(x=>`<li>${x.title} <span class="tag">${x.genre}</span> 平均 ${x.mean.toFixed(2)}</li>`).join("");
+}
+function renderTopN(){
+  const u=+$("userSel").value||0;
+  $("topN").innerHTML=topN(model,data,u,5,true).map(x=>`<li>${x.title} <span class="tag">${x.genre}</span> 預測 <b>${x.pred.toFixed(2)}</b> 分</li>`).join("")
+    ||"<li class='small'>這位使用者已評完所有電影</li>";
+}
+function drawRmse(){
+  const c=$("rmseCanvas"),g=ctx2d("rmseCanvas");if(!g)return;
+  const W=c.width,H=c.height,base=popularityBaseline(data);
+  g.clearRect(0,0,W,H);g.strokeStyle="#2c3a55";g.strokeRect(44,12,W-56,H-48);
+  const ymax=Math.max(1.6,...history)*1.05;
+  const X=i=>44+(W-56)*(history.length<=1?0:i/(history.length-1));
+  const Y=v=>12+(H-48)*(1-v/ymax);
+  g.setLineDash([5,4]);g.strokeStyle="#ff7b7b";g.beginPath();g.moveTo(44,Y(base.itemMeanRmse));g.lineTo(W-12,Y(base.itemMeanRmse));g.stroke();g.setLineDash([]);
+  g.fillStyle="#ff7b7b";g.font="12px sans-serif";g.fillText("熱門基準 "+base.itemMeanRmse.toFixed(2),48,Y(base.itemMeanRmse)-4);
+  g.strokeStyle="#ffb454";g.lineWidth=2;g.beginPath();
+  history.forEach((v,i)=>i?g.lineTo(X(i),Y(v)):g.moveTo(X(i),Y(v)));g.stroke();g.lineWidth=1;
+  g.fillStyle="#9fb0c9";g.fillText("epoch 0",44,H-18);g.fillText("epoch "+(history.length-1),W-90,H-18);
+  g.fillText("RMSE "+history[history.length-1].toFixed(3),48,26);
+}
+const GENRE_COLORS={"科幻":"#4cc9f0","動作":"#ff7b7b","愛情":"#ff8fab","劇情":"#ffd166","喜劇":"#7ee08a","恐怖":"#b388ff"};
+function drawScatter(){
+  const c=$("scatter"),g=ctx2d("scatter");if(!g)return;
+  const W=c.width,H=c.height;g.clearRect(0,0,W,H);
+  const xs=model.Q.map(q=>q[0]||0),ys=model.Q.map(q=>q[1]||0);
+  const ext=Math.max(0.6,...xs.map(Math.abs),...ys.map(Math.abs))*1.15;
+  const X=v=>W/2+v/ext*(W/2-46),Y=v=>H/2-v/ext*(H/2-30);
+  g.strokeStyle="#2c3a55";g.beginPath();g.moveTo(X(-ext),Y(0));g.lineTo(X(ext),Y(0));g.moveTo(X(0),Y(-ext));g.lineTo(X(0),Y(ext));g.stroke();
+  g.font="12px sans-serif";
+  data.movies.forEach((m,i)=>{
+    g.fillStyle=GENRE_COLORS[m.genre];g.beginPath();g.arc(X(xs[i]),Y(ys[i]),6,0,7);g.fill();
+    g.fillStyle="#e8edf7";g.fillText(m.title,X(xs[i])+9,Y(ys[i])+4);
+  });
+  let lx=10;g.font="12px sans-serif";
+  for(const genre of GENRES){g.fillStyle=GENRE_COLORS[genre];g.fillRect(lx,H-20,10,10);g.fillStyle="#e8edf7";g.fillText(genre,lx+13,H-11);lx+=13+genre.length*13+16;}
+  g.fillStyle="#9fb0c9";g.fillText("因子 1 →",W-70,Y(0)-6);g.fillText("因子 2 ↑",X(0)+6,18);
+}
+function renderRateList(){
+  $("rateList").innerHTML=data.movies.map((m,i)=>{
+    const mine=myRatings.get(i)||0;
+    const stars=[1,2,3,4,5].map(s=>`<button class="star ${s<=mine?"on":""}" data-i="${i}" data-s="${s}" aria-label="${m.title} ${s} 星">★</button>`).join("");
+    return `<div class="rateRow"><span>${m.title} <span class="tag">${m.genre}</span></span><span>${stars}</span></div>`;
+  }).join("");
+  document.querySelectorAll(".star").forEach(b=>b.addEventListener("click",()=>{
+    const i=+b.dataset.i,s=+b.dataset.s;
+    if(myRatings.get(i)===s)myRatings.delete(i);else myRatings.set(i,s);
+    renderRateList();
+  }));
+}
+function renderAll(){renderHeatmap();renderStats();renderTopN();drawRmse();drawScatter();}
+
+function currentOpts(){return {K:+$("k").value,lr:+$("lr").value,reg:+$("reg").value,epochs:+$("epochs").value,seed:42};}
+function resetModel(){const o=currentOpts();model=initModel(data,o.K,o.seed);history=[rmseOn(model,data.ratings)];lastFold=null;
+  $("coldAfter").innerHTML="<li class='small'>尚未 fold-in</li>";$("coldInfo").textContent="";renderAll();}
+function trainAnimated(){
+  if(timer){clearInterval(timer);timer=null;$("trainBtn").textContent="▶ 開始訓練（逐輪動畫）";return;}
+  const o=currentOpts();model=initModel(data,o.K,o.seed);history=[rmseOn(model,data.ratings)];
+  const rng=mulberry32(o.seed+7);let done=0;
+  $("trainBtn").textContent="⏸ 暫停";
+  timer=setInterval(()=>{
+    for(let s=0;s<2&&done<o.epochs;s++){history.push(trainEpoch(model,data,{lr:o.lr,reg:o.reg,rng}));done++;}
+    $("trainStatus").textContent=`訓練中… epoch ${done}/${o.epochs}，RMSE ${history[history.length-1].toFixed(3)}`;
+    renderAll();
+    if(done>=o.epochs){clearInterval(timer);timer=null;$("trainBtn").textContent="▶ 開始訓練（逐輪動畫）";
+      $("trainStatus").textContent=`✅ 訓練完成：RMSE ${history[0].toFixed(3)} → ${history[history.length-1].toFixed(3)}。看看熱力圖「預測」模式與因子地圖的群聚。`;}
+  },40);
+}
+function trainInstant(){
+  const o=currentOpts();const res=trainMF(data,o);model=res.model;history=res.history;
+  $("trainStatus").textContent=`✅ 訓練完成：RMSE ${res.initialRmse.toFixed(3)} → ${res.finalRmse.toFixed(3)}（${o.epochs} 輪，K=${o.K}）。`;
+  renderAll();
+}
+function doFoldIn(){
+  const mine=[...myRatings.entries()].map(([i,r])=>({i,r}));
+  if(mine.length<1){$("coldInfo").textContent="請先至少給一部電影打星。";return;}
+  if(model.trainedEpochs===0)trainInstant();
+  lastFold=foldIn(model,mine,{});
+  const recs=recommendForVector(model,data,lastFold,5,mine.map(x=>x.i));
+  $("coldAfter").innerHTML=recs.map(x=>`<li>${x.title} <span class="tag">${x.genre}</span> 預測 <b>${x.pred.toFixed(2)}</b> 分</li>`).join("");
+  const topGenres={};mine.filter(x=>x.r>=4).forEach(x=>{const g=data.movies[x.i].genre;topGenres[g]=(topGenres[g]||0)+1;});
+  const fav=Object.entries(topGenres).sort((a,b)=>b[1]-a[1]).map(x=>x[0]).join("、");
+  $("coldInfo").textContent=`已用你的 ${mine.length} 筆評分 fold-in（對你評分的擬合 RMSE ${lastFold.rmse.toFixed(2)}）。`+
+    (fav?`你給高分的類型：${fav}——推薦是否偏向這些類型？評分越多、類型越分散，品味向量估得越準。`:"你還沒給任何電影 4 分以上，推薦會偏保守。");
+}
+
+/* wiring */
+[["k","kVal",v=>v],["lr","lrVal",v=>(+v).toFixed(3)],["reg","regVal",v=>(+v).toFixed(3)],["epochs","epVal",v=>v]]
+ .forEach(([id,out,f])=>$(id).addEventListener("input",()=>{$(out).textContent=f($(id).value);}));
+$("k").addEventListener("change",resetModel);
+$("trainBtn").addEventListener("click",trainAnimated);
+$("trainFast").addEventListener("click",trainInstant);
+$("regen").addEventListener("click",()=>{data=generateData(Math.floor(Math.random()*1e9));myRatings.clear();renderRateList();resetModel();
+  $("trainStatus").textContent="已換一份新的模擬資料（新的隱藏偏好與評分）。";});
+$("heatMode").addEventListener("change",renderHeatmap);
+$("userSel").addEventListener("change",renderTopN);
+$("foldBtn").addEventListener("click",doFoldIn);
+$("clearRate").addEventListener("click",()=>{myRatings.clear();renderRateList();});
+$("userSel").innerHTML=data.users.map((n,u)=>`<option value="${u}">${n}</option>`).join("");
+renderRateList();renderAll();
+
+window.__app={generateData,initModel,predict,predictRaw,rmseOn,trainEpoch,trainMF,popularityBaseline,
+  topN,foldIn,recommendForVector,MOVIES,USERS,GENRES,
+  getData:()=>data,getModel:()=>model,getHistory:()=>history,
+  setMyRating:(i,r)=>{myRatings.set(i,r);renderRateList();},
+  getMyRatings:()=>[...myRatings.entries()].map(([i,r])=>({i,r})),
+  doFoldIn,trainInstant,resetModel,getLastFold:()=>lastFold};
+</script>
+</body>
+</html>
